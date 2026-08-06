@@ -107,6 +107,35 @@ function coerceTime(val: unknown): string {
   return s;
 }
 
+/**
+ * Normalize text dates and native Excel dates to DD/MM.
+ * Unknown text is preserved so existing imports remain backwards compatible.
+ */
+function coerceDate(val: unknown): string {
+  if (val === null || val === undefined || val === "") return "";
+
+  if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+    const parsed = XLSX.SSF.parse_date_code(val);
+    if (parsed) {
+      return `${String(parsed.d).padStart(2, "0")}/${String(parsed.m).padStart(2, "0")}`;
+    }
+  }
+
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return `${String(val.getDate()).padStart(2, "0")}/${String(val.getMonth() + 1).padStart(2, "0")}`;
+  }
+
+  const text = String(val).trim();
+  const dateParts = text.match(/^(\d{1,2})[/-](\d{1,2})(?:[/-]\d{2,4})?$/);
+  if (!dateParts) return text;
+
+  const day = Number(dateParts[1]);
+  const month = Number(dateParts[2]);
+  if (day < 1 || day > 31 || month < 1 || month > 12) return text;
+
+  return `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}`;
+}
+
 /** Mark every cell in the sheet as Excel text (`@`) so times/dates/phones stay literal. */
 function forceSheetTextFormat(sheet: XLSX.WorkSheet): void {
   const ref = sheet["!ref"];
@@ -259,6 +288,9 @@ export function parseExcel(buffer: ArrayBuffer): ParsedExcel {
       });
     }
 
+    const fechaHeader = resolved.fecha;
+    const fecha = fechaHeader ? coerceDate(row[fechaHeader]) : "";
+
     // Time validation only if provided — coerce Excel serial/Date/string to HH:MM
     const desdeHeader = resolved.franja_desde;
     const hastaHeader = resolved.franja_hasta;
@@ -289,7 +321,7 @@ export function parseExcel(buffer: ArrayBuffer): ParsedExcel {
         numero_pedido: pedidoId,
         cliente,
         telefono: get("telefono") || undefined,
-        fecha: get("fecha") || undefined,
+        fecha: fecha || undefined,
         producto: get("producto") || undefined,
         mensaje: get("mensaje") || undefined,
         red_social: get("red_social") || undefined,
@@ -309,7 +341,7 @@ export function parseExcel(buffer: ArrayBuffer): ParsedExcel {
       franja_hasta: franjaHasta,
       telefono: get("telefono") || undefined,
       notas: get("obs") || undefined,
-      fecha: get("fecha") || undefined,
+      fecha: fecha || undefined,
       producto: get("producto") || undefined,
       mensaje: get("mensaje") || undefined,
       red_social: get("red_social") || undefined,
