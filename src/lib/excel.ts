@@ -66,21 +66,25 @@ function isPickup(direccion: string): boolean {
 
 /**
  * Coerce any Excel cell value into HH:MM string.
- * Handles: Excel time serial (0.0833 = 02:00), Date object, "02:00", "2:00", "2".
+ * Handles: Excel time serial (0.0833 = 02:00), datetime serial (fractional day),
+ * Date object, "02:00", "02:00:00", "2:00", "2".
  */
 function coerceTime(val: unknown): string {
   if (val === null || val === undefined || val === "") return "";
 
-  // Excel serial: fraction of a day (0..1)
-  if (typeof val === "number" && val >= 0 && val < 2) {
-    const totalMin = Math.round(val * 24 * 60);
-    const h = Math.floor(totalMin / 60) % 24;
+  // Excel serial: time-only (< 1) or datetime (date + fraction of day)
+  if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+    const fraction = val % 1;
+    // Date-only serial (no time component) — not a usable franja
+    if (val >= 1 && fraction === 0) return "";
+    const totalMin = Math.round(fraction * 24 * 60) % (24 * 60);
+    const h = Math.floor(totalMin / 60);
     const m = totalMin % 60;
     return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
   }
 
   // Date object (when XLSX is read with cellDates:true)
-  if (val instanceof Date) {
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
     const h = val.getHours();
     const m = val.getMinutes();
     return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
@@ -89,8 +93,8 @@ function coerceTime(val: unknown): string {
   let s = String(val).trim();
   if (!s) return "";
 
-  // Strip seconds: "02:00:00" -> "02:00"
-  const withSec = s.match(/^(\d{1,2}):(\d{2}):\d{2}$/);
+  // Strip seconds: "02:00:00" / "2:00:00.0" -> "02:00"
+  const withSec = s.match(/^(\d{1,2}):(\d{2}):\d{2}(?:\.\d+)?$/);
   if (withSec) return `${withSec[1].padStart(2, "0")}:${withSec[2]}`;
 
   // "2:00" -> "02:00"
@@ -101,6 +105,28 @@ function coerceTime(val: unknown): string {
   if (/^\d{1,2}$/.test(s)) return `${s.padStart(2, "0")}:00`;
 
   return s;
+}
+
+/** Mark every cell in the sheet as Excel text (`@`) so times/dates/phones stay literal. */
+function forceSheetTextFormat(sheet: XLSX.WorkSheet): void {
+  const ref = sheet["!ref"];
+  if (!ref) return;
+
+  const range = XLSX.utils.decode_range(ref);
+  for (let R = range.s.r; R <= range.e.r; R++) {
+    for (let C = range.s.c; C <= range.e.c; C++) {
+      const addr = XLSX.utils.encode_cell({ r: R, c: C });
+      const cell = sheet[addr];
+      if (!cell) {
+        sheet[addr] = { t: "s", v: "", z: "@" };
+        continue;
+      }
+      cell.t = "s";
+      cell.v = cell.v == null ? "" : String(cell.v);
+      cell.z = "@";
+      delete cell.w;
+    }
+  }
 }
 
 export const EXCEL_COLUMNS: {
@@ -123,24 +149,19 @@ export const EXCEL_COLUMNS: {
   { key: "FRANJA_HASTA", label: "FRANJA_HASTA", required: false, description: "Fin ventana (HH:MM)", example: "12:00" },
 ];
 
-export function generateTemplateExcel(): ArrayBuffer {
-  const sampleRows = [
-    {
-      FECHA: "14/02",
-      NOMBRE: "María García",
-      TELEFONO: "099123456",
-      "RED SOCIAL": "WEB",
-      DIRECCION: "Av. Brasil 2580",
-      "DETALLE DIRECCION": "Apto 401",
-      PRODUCTO: "12 rosas rojas",
-      MENSAJE: "Feliz aniversario",
-      OBS: "Tocar timbre 2B",
-      FRANJA_DESDE: "09:00",
-      FRANJA_HASTA: "12:00",
-    },
-  ];
+/** Empty rows pre-formatted as text so typing "17:00" stays text in Excel. */
+const TEMPLATE_PREFILL_ROWS = 200;
 
-  const sheet = XLSX.utils.json_to_sheet(sampleRows);
+export function generateTemplateExcel(): ArrayBuffer {
+  const headers = EXCEL_COLUMNS.map((c) => c.label);
+  const sample = EXCEL_COLUMNS.map((c) => c.example);
+  const blankRows = Array.from({ length: TEMPLATE_PREFILL_ROWS }, () =>
+    headers.map(() => "")
+  );
+
+  const sheet = XLSX.utils.aoa_to_sheet([headers, sample, ...blankRows]);
+  forceSheetTextFormat(sheet);
+
   sheet["!cols"] = [
     { wch: 8 },   // FECHA
     { wch: 22 },  // NOMBRE
